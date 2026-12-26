@@ -1,4 +1,4 @@
-//! vagent: one microVM per agent session (ADR-0009, #353). `vagent run --slot N
+//! vagent: one microVM per agent session (nixos-dotfiles ADR-0009). `vagent run --slot N
 //! --branch B` writes the session's inputs into the slot, starts its VM
 //! (`microvm-agent-N.service`, through polkit), attaches the terminal with ssh
 //! over vsock using a key pair made for this session, and however the session
@@ -12,7 +12,7 @@
 //! (options), `world` (the capability, live and scripted) and `app`.
 
 // Lints on the *shape* of Voltaic's emitted Rust, not on decisions in the
-// source (the same set as rust/tools/vswitch).
+// source (the set the nixos-dotfiles Voltaic tools share).
 #![allow(
     clippy::match_like_matches_macro,
     clippy::assign_op_pattern,

@@ -124,7 +124,7 @@ program parsed =
     s = suspend $ move \-> succeed $ session_of ((*o).clone ()) (epoch_now ()) ((std::env::var "XDG_RUNTIME_DIR").ok ()) ((std::env::var "HOME").ok ()) $ identity_of $ &o
     s.flat_map (move \sess -> session (WorldTool $ Arc::new $ live ()) sess)
 
--- On a fiber of the runtime's executor (as rust/tools/vswitch's app.vlt):
+-- On a fiber of the runtime's executor (as nixos-dotfiles' vswitch does):
 -- `run_main` polls its root outside the executor's context.
 supervised : Effect () AgentError HNil -> Effect () AgentError HNil
 supervised eff = effect!
@@ -194,7 +194,7 @@ test "a failing --command fails the session and still tears it down"
   assert! \-> (ran_in (w.clone ()) s).is_err ()
   assert! \-> index_of (&log_of (&w)) "systemctl stop" < usize::MAX
 
-test "a session that never ran claude copies no transcripts (#649)"
+test "a session that never ran claude copies no transcripts (nixos-dotfiles#649)"
   mut w = scripted $ Vec::new ()
   w.absent := ["/.claude/projects".to_string ()].to_vec ()
   assert! \-> (ran_in (w.clone ()) $ sample ()).is_ok ()

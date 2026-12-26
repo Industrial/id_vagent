@@ -201,7 +201,7 @@ test "a session validates its slot, refs, values and repository"
   bad.slot := 0
   assert! \-> (validate $ &bad).is_err ()
   mut bad2 = sample ()
-  bad2.repo := "/home/tom/.dotfiles".to_string ()
+  bad2.repo := "/home/alice/repo".to_string ()
   assert! \-> (validate $ &bad2).is_err ()
 
 test "the env file names what the guest clones"
