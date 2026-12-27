@@ -8,12 +8,14 @@
 --   private_dir  a directory only this user can read (the session's key)
 --   remove_dir   that directory, gone however the session ended
 --   now_ms       a monotonic clock, for the start-up time
+--   token        a fresh random bearer (32 bytes from the kernel, as hex)
 --   say          one line to stderr
 --
 -- Every live step is one blocking call inside `suspend`: vagent is one
 -- operator's command, with no fiber beside it to starve.
 
 import std::fs
+import std::io::Read
 import std::os::unix::fs::PermissionsExt
 import std::process::Command
 import std::sync::{Arc, Mutex}
@@ -32,6 +34,7 @@ pub class World
   private_dir : &Self -> String -> Effect () AgentError HNil
   remove_dir : &Self -> String -> Effect () Never HNil
   now_ms : &Self -> Effect u128 Never HNil
+  token : &Self -> Effect String AgentError HNil
   say : &Self -> String -> Effect () Never HNil
 
 pub newtype WorldTool = WorldTool (pub Arc (dyn World + Send + Sync))
@@ -102,6 +105,16 @@ now_ms (it Live) =
 
 say (it Live) line = suspend $ move \-> said line
 
+-- 32 bytes from /dev/urandom, as 64 hex digits.
+random_hex : Result String String
+random_hex =
+  mut f = ((fs::File::open "/dev/urandom").map_err (\e -> "opening /dev/urandom: {e}"))?
+  mut buf = [0u8; 32]
+  ((f.read_exact (&mut buf)).map_err (\e -> "reading /dev/urandom: {e}"))?
+  Ok $ (buf.iter ().map (\b -> format! \-> "{b:02x}")).collect ()
+
+token (it Live) = suspend $ move \-> lifted $ (random_hex ()).map_err (\e -> Session e)
+
 -- A scripted host, for tests: a run of a command containing a word in
 -- `failing` fails, a path containing a word in `absent` is not there, and
 -- every call is logged.
@@ -149,6 +162,10 @@ remove_dir (it Scripted) dir =
 
 now_ms (it Scripted) = succeed 0
 
+token (it Scripted) =
+  noted (&it.log) $ "token".to_string ()
+  succeed $ "feedface".to_string ()
+
 say (it Scripted) line =
   noted (&it.log) "say {line}"
   succeed (())
@@ -163,3 +180,10 @@ test "a file is written whole, 0644, through a rename"
   mode = ((fs::metadata $ &p).expect "meta").permissions ().mode ()
   assert_eq! \-> mode % 512 \-> 420
   (fs::remove_dir_all $ &dir).ok ()
+
+test "a bearer is 64 hex digits and differs each time"
+  a = (random_hex ()).expect "urandom"
+  b = (random_hex ()).expect "urandom"
+  assert_eq! \-> a.len () \-> 64
+  assert! \-> a.chars ().all (\c -> c.is_ascii_hexdigit ())
+  assert! \-> a != b

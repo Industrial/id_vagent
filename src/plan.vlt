@@ -8,7 +8,13 @@
 --
 --   authorized_keys  the public half of this session's key pair
 --   session.env      AGENT_REPO, AGENT_BASE, AGENT_BRANCH, AGENT_GIT_NAME,
---                    AGENT_GIT_EMAIL: the guest clones the base and makes the branch
+--                    AGENT_GIT_EMAIL: the guest clones the base and makes the branch;
+--                    CLAUDE_CODE_OAUTH_TOKEN: this session's bearer for the host's
+--                    LLM gateway (never the operator's login)
+--   <name>           each `--input name=path`: a host file the session needs
+--
+-- and one file the guest never sees, `llm.token`: the same bearer, which the
+-- host's gateway accepts for this slot until the session ends (then it is emptied).
 --
 -- The host never runs git inside the guest's share. An export reads one file
 -- the guest wrote, `/work/.session/out.bundle`, and pushes it to
@@ -40,6 +46,9 @@ pub data Session
   pub runtime       String
   pub host_repo     String
   pub transcripts   String
+  pub tty           bool
+  pub inputs        (Vec (String, String))
+  pub info          (Option String)
   pub tools         Tools
 
 pub unit_of : u32 -> String
@@ -79,9 +88,25 @@ valid_slot slot =
   | _                                                     = Err "slot {slot}: slots are 1 to 32"
 
 -- Everything a session's inputs must satisfy before anything starts.
+-- A session input's file name: letters, digits and `-._`, not one of the
+-- launcher's own inputs.
+pub valid_input_name : &str -> Result () String
+valid_input_name name =
+  ok_chars = name.chars ().all (\c -> c.is_ascii_alphanumeric () || "-._".contains c)
+  reserved = ["authorized_keys", "session.env", "llm.token", "out.bundle", "net.env"].contains (&name)
+  | name.is_empty () || !ok_chars || name.starts_with "." = Err "--input {name}: a name is letters, digits and -._, not starting with ."
+  | reserved                                              = Err "--input {name}: that name is the launcher's own"
+  | _                                                     = Ok ()
+
+valid_inputs : &[(String, String)] -> Result () String
+valid_inputs inputs =
+  bad = (inputs.iter ().map (\i -> valid_input_name $ i.0.as_str ())).find (\r -> r.is_err ())
+  bad.unwrap_or (Ok ())
+
 pub validate : &Session -> Result () String
 validate s =
   (valid_slot s.slot)?
+  (valid_inputs $ &s.inputs)?
   (valid_ref $ &s.branch)?
   (valid_ref $ &s.base)?
   (valid_value "AGENT_REPO" $ &s.repo)?
@@ -91,8 +116,26 @@ validate s =
     return Err "{s.repo}: the guest clones over http(s) through its proxy"
   Ok ()
 
-pub env_file : &Session -> String
-env_file s = "AGENT_REPO=\"{s.repo}\"\nAGENT_BASE=\"{s.base}\"\nAGENT_BRANCH=\"{s.branch}\"\nAGENT_GIT_NAME=\"{s.git_name}\"\nAGENT_GIT_EMAIL=\"{s.git_email}\"\n"
+pub env_file : &Session -> &str -> String
+env_file s token =
+  base = "AGENT_REPO=\"{s.repo}\"\nAGENT_BASE=\"{s.base}\"\nAGENT_BRANCH=\"{s.branch}\"\nAGENT_GIT_NAME=\"{s.git_name}\"\nAGENT_GIT_EMAIL=\"{s.git_email}\"\n"
+  | token.is_empty () = base
+  | _                 = "{base}CLAUDE_CODE_OAUTH_TOKEN=\"{token}\"\n"
+
+-- The bearer file the host's gateway reads for this slot.
+pub token_path : &Session -> String
+token_path s = "{s.state}/session/llm.token"
+
+-- Where `--input name=path` lands on the host (the guest sees /work/.session/name).
+pub input_path : &Session -> &str -> String
+input_path s name = "{s.state}/session/{name}"
+
+-- What `--info FILE` records once the slot is ready: enough for a program that
+-- drives the session (vpilot) to find its share and its transcripts.
+pub info_json : &Session -> String
+info_json s =
+  q = "\""
+  "{{{q}id{q}:{q}{s.id}{q},{q}slot{q}:{s.slot},{q}state{q}:{q}{s.state}{q},{q}work{q}:{q}{s.state}/work{q},{q}transcripts{q}:{q}{transcripts_source s}{q},{q}branch{q}:{q}{s.branch}{q}}}\n"
 
 pub key_path : &Session -> String
 key_path s = "{s.runtime}/key"
@@ -117,6 +160,8 @@ ssh_command s remote =
     c.push ("-t".to_string ())
     c.push "agent@vsock-mux/{s.state}/notify.vsock"
   | remote is Some cmd =
+    | s.tty =
+      c.push ("-t".to_string ())
     c.push "agent@vsock-mux/{s.state}/notify.vsock"
     c.push cmd
   c
@@ -170,6 +215,9 @@ sample = Session {
   runtime = "/run/user/1/vagent/s2-100".to_string (),
   host_repo = "/h/repo".to_string (),
   transcripts = "/h/t".to_string (),
+  tty = false,
+  inputs = Vec::new (),
+  info = None,
   tools = tools (),
 }
 
@@ -206,7 +254,37 @@ test "a session validates its slot, refs, values and repository"
 
 test "the env file names what the guest clones"
   expected = "AGENT_REPO=\"https://github.com/o/r.git\"\nAGENT_BASE=\"main\"\nAGENT_BRANCH=\"feat/x\"\nAGENT_GIT_NAME=\"A B\"\nAGENT_GIT_EMAIL=\"a@b\"\n".to_string ()
-  assert_eq! \-> env_file $ &sample () \-> expected
+  assert_eq! \-> env_file (&sample ()) "" \-> expected
+
+test "the env file carries the session's gateway bearer"
+  e = env_file (&sample ()) "abc123"
+  assert! \-> e.ends_with "CLAUDE_CODE_OAUTH_TOKEN=\"abc123\"\n"
+  assert_eq! \-> token_path $ &sample () \-> "/var/lib/microvm-host/agent-2/session/llm.token"
+
+test "session inputs: plain names only, never the launcher's own"
+  assert! \-> (valid_input_name "vpilot-settings.json").is_ok ()
+  assert! \-> (valid_input_name "session.env").is_err ()
+  assert! \-> (valid_input_name "llm.token").is_err ()
+  assert! \-> (valid_input_name "../x").is_err ()
+  assert! \-> (valid_input_name ".hidden").is_err ()
+  assert! \-> (valid_input_name "").is_err ()
+  mut s = sample ()
+  s.inputs := [("a/b".to_string (), "/x".to_string ())].to_vec ()
+  assert! \-> (validate $ &s).is_err ()
+
+test "--info records the session's id, share and transcripts"
+  j = info_json $ &sample ()
+  want_id = "\"id\":\"s2-100\""
+  want_work = "\"work\":\"/var/lib/microvm-host/agent-2/work\""
+  assert! \-> j.contains (want_id)
+  assert! \-> j.contains (want_work)
+
+test "--tty gives a command a terminal (a driven interactive session)"
+  mut s = sample ()
+  s.tty := true
+  c = ssh_command (&s) $ Some $ "claude".to_string ()
+  assert! \-> c.contains (&"-t".to_string ())
+  assert_eq! \-> c.last ().cloned () \-> Some $ "claude".to_string ()
 
 test "ssh goes over the slot's vsock socket with this session's key"
   c = ssh_command (&sample ()) None
