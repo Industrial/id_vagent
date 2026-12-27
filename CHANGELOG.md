@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.0
+
+- Each session gets a fresh random bearer for the host's LLM gateway
+  (Industrial/id_vgateway): `CLAUDE_CODE_OAUTH_TOKEN` in the guest's
+  `session.env`, and the same value in the slot's `session/llm.token`, which
+  the gateway reads. Teardown empties it, so the gateway refuses it from then
+  on. The operator's Anthropic login never enters a guest.
+- `--tty` gives `--command` a terminal, so a program can drive the real
+  interactive `claude` in the guest through vagent's stdio (id_vpilot).
+- `--input NAME=PATH` (repeatable) copies a host file into the session's
+  inputs (the guest's `/work/.session/NAME`).
+- `--info FILE` writes the session's id, slot, state directory, share and
+  transcripts directory as JSON once the slot is ready.
+
 ## 0.1.0
 
 - vagent moves out of nixos-dotfiles (`rust/tools/vagent`) into its own
