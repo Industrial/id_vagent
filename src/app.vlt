@@ -1,13 +1,15 @@
 -- The program: one session, as one acquire/use/release.
 --
 --   acquire  a private runtime directory and a key pair made for this session;
---            the slot's inputs (authorized_keys, session.env)
+--            a fresh gateway bearer (llm.token, and in session.env); the slot's
+--            inputs (authorized_keys, session.env, each --input)
 --   use      start the slot's VM (systemd waits for the guest's readiness over
 --            vsock), attach the terminal or run --command over ssh/vsock, and
 --            with --export: the guest bundles its branch, the host fetches the
 --            bundle and pushes it to agent/<session>
---   release  however `use` ended (failure, Ctrl-C, a panic): stop the VM, copy
---            the transcripts out, delete the key
+--   release  however `use` ended (failure, Ctrl-C, a panic): stop the VM, empty
+--            the bearer (the gateway refuses it from then on), copy the
+--            transcripts out, delete the key
 --
 -- `main` runs it under id_effect_cli's `run_main`: exit 0, or 1 with the error.
 
@@ -18,7 +20,7 @@ import id_effect::{Effect, HNil, Never, acquire_use_release, effect, fail, succe
 import crate::cli::{Command, Options, USAGE, parse_args}
 import crate::common::AgentError
 import crate::common::AgentError::{Start, Usage}
-import crate::plan::{Session, bundle_remote, copy_transcripts_command, env_file, export_ref, fetch_command, key_path, keygen_command, push_command, session_id, ssh_command, start_command, state_of, stop_command, transcripts_source, unit_of, validate}
+import crate::plan::{Session, bundle_remote, copy_transcripts_command, env_file, export_ref, fetch_command, info_json, input_path, key_path, keygen_command, push_command, session_id, ssh_command, start_command, state_of, stop_command, token_path, transcripts_source, unit_of, validate}
 import crate::world::{WorldTool, live}
 
 -- The session for parsed options, at start time `epoch`, with the operator's
@@ -43,6 +45,9 @@ session_of o epoch runtime_env home identity =
     runtime = "{run_root}/{id}",
     host_repo = o.host_repo.clone (),
     transcripts,
+    tty = o.tty,
+    inputs = o.inputs.clone (),
+    info = o.info.clone (),
     tools = o.tools.clone (),
   }
 
@@ -53,7 +58,13 @@ prepared w s = effect!
   ~w.0.run(keygen_command(&s));
   let public = ~w.0.read(format!("{}.pub", key_path(&s)));
   ~w.0.write(format!("{}/session/authorized_keys", s.state), public);
-  ~w.0.write(format!("{}/session/session.env", s.state), env_file(&s));
+  let bearer = ~w.0.token();
+  ~w.0.write(token_path(&s), bearer.clone());
+  ~w.0.write(format!("{}/session/session.env", s.state), env_file(&s, &bearer));
+  for (name, path) in s.inputs.clone() {
+    let text = ~w.0.read(path);
+    ~w.0.write(input_path(&s, &name), text);
+  }
   s
 
 -- Start the VM, attach, export.
@@ -65,6 +76,9 @@ used w s = effect!
   ~w.0.run(start_command(&s)).map_err(move |e| Start(format!("{} did not start: {}", unit, e)));
   let t1 = ~w.0.now_ms();
   ~w.0.say(format!("slot {} ready in {} ms", s.slot, t1 - t0));
+  if let Some(f) = s.info.clone() {
+    ~w.0.write(f, info_json(&s));
+  }
   match s.command.clone() {
     None => {
       // An interactive session ends however the operator leaves it.
@@ -87,6 +101,7 @@ released : WorldTool -> Session -> Effect () Never HNil
 released w s = effect!
   let unit = unit_of(s.slot);
   ~w.0.run(stop_command(&s)).catch(move |e| { eprintln!("vagent: stopping {}: {}", unit, e); id_effect::succeed(()) });
+  ~w.0.write(token_path(&s), String::new()).catch(|e| { eprintln!("vagent: emptying the gateway bearer: {}", e); id_effect::succeed(()) });
   // A session that never ran claude has no transcripts: nothing to copy, nothing to say.
   let present = ~w.0.exists(transcripts_source(&s));
   if present {
@@ -177,6 +192,25 @@ test "a session: key, inputs, start, attach, then stop, transcripts, key gone"
   assert! \-> index_of (&log) "systemctl stop" < index_of (&log) "rmdir /run/user/1/vagent/s2-100"
   assert! \-> index_of (&log) "--no-dereference" < usize::MAX
   assert_eq! \-> index_of (&log) "git -C" \-> usize::MAX
+  assert! \-> index_of (&log) "token" < index_of (&log) "session.env"
+  assert! \-> index_of (&log) "write /var/lib/microvm-host/agent-2/session/llm.token 8" < index_of (&log) "systemctl start"
+  assert! \-> index_of (&log) "systemctl stop" < index_of (&log) "write /var/lib/microvm-host/agent-2/session/llm.token 0"
+
+test "--input files and --info land where the guest and the driver look"
+  mut s = sample ()
+  s.inputs := [("vpilot.json".to_string (), "/h/vpilot.json".to_string ())].to_vec ()
+  s.info := Some $ "/run/x/info.json".to_string ()
+  w = scripted $ Vec::new ()
+  assert! \-> (ran_in (w.clone ()) s).is_ok ()
+  log = log_of $ &w
+  assert! \-> index_of (&log) "read /h/vpilot.json" < index_of (&log) "write /var/lib/microvm-host/agent-2/session/vpilot.json"
+  assert! \-> index_of (&log) "write /var/lib/microvm-host/agent-2/session/vpilot.json" < index_of (&log) "systemctl start"
+  assert! \-> index_of (&log) "systemctl start" < index_of (&log) "write /run/x/info.json"
+
+test "a slot that does not start still has its bearer emptied"
+  w = scripted $ ["systemctl start"].to_vec ()
+  assert! \-> (ran_in (w.clone ()) $ sample ()).is_err ()
+  assert! \-> index_of (&log_of (&w)) "llm.token 0" < usize::MAX
 
 test "a slot that does not start is still stopped and its key deleted"
   w = scripted $ ["systemctl start"].to_vec ()

@@ -2,13 +2,14 @@
 --
 --   vagent run --slot N --branch NAME [--base REF] [--repo URL] [--command CMD]
 --              [--export] [--host-repo DIR] [--git-name NAME] [--git-email EMAIL]
---              [--state-root DIR] [--runtime-dir DIR] [--transcripts DIR] [TOOLS]
+--              [--state-root DIR] [--runtime-dir DIR] [--transcripts DIR]
+--              [--tty] [--input NAME=PATH]... [--info FILE] [TOOLS]
 --
 -- The NixOS feature's wrapper puts the host's absolute tool paths first.
 
 import crate::plan::Tools
 
-pub const USAGE : &str = "usage: vagent run --slot N --branch NAME [--base REF] [--repo URL] [--command CMD] [--export] [--host-repo DIR] [--git-name NAME] [--git-email EMAIL] [--state-root DIR] [--runtime-dir DIR] [--transcripts DIR] [TOOLS]\nTOOLS: [--systemctl PROG] [--ssh PROG] [--ssh-keygen PROG] [--ssh-proxy PROG] [--git PROG] [--cp PROG]\n  run  start slot N's microVM for a session on a new branch NAME (cloned from REF, default main), attach a terminal (or run CMD), then tear it down; --export pushes the branch to agent/<session> from the host"
+pub const USAGE : &str = "usage: vagent run --slot N --branch NAME [--base REF] [--repo URL] [--command CMD] [--export] [--host-repo DIR] [--git-name NAME] [--git-email EMAIL] [--state-root DIR] [--runtime-dir DIR] [--transcripts DIR] [--tty] [--input NAME=PATH]... [--info FILE] [TOOLS]\nTOOLS: [--systemctl PROG] [--ssh PROG] [--ssh-keygen PROG] [--ssh-proxy PROG] [--git PROG] [--cp PROG]\n  run  start slot N's microVM for a session on a new branch NAME (cloned from REF, default main), attach a terminal (or run CMD), then tear it down; --export pushes the branch to agent/<session> from the host; --tty gives CMD a terminal; --input copies a host file to the guest's /work/.session/NAME; --info writes the session's id and paths as JSON once the slot is ready"
 
 @derive Debug Clone PartialEq Eq
 pub data Command
@@ -29,6 +30,9 @@ pub data Options
   pub state_root    String
   pub runtime_dir   (Option String)
   pub transcripts   (Option String)
+  pub tty           bool
+  pub inputs        (Vec (String, String))
+  pub info          (Option String)
   pub tools         Tools
 
 pub default_tools : Tools
@@ -55,8 +59,17 @@ defaults = Options {
   state_root = "/var/lib/microvm-host".to_string (),
   runtime_dir = None,
   transcripts = None,
+  tty = false,
+  inputs = Vec::new (),
+  info = None,
   tools = default_tools (),
 }
+
+-- `NAME=PATH` for --input.
+input_of : String -> Result (String, String) String
+input_of v =
+  | v.split_once "=" is Some (n, p) = Ok (n.to_string (), p.to_string ())
+  | _                               = Err "--input {v}: expected NAME=PATH"
 
 value : Option (&String) -> &str -> Result String String
 value v flag =
@@ -90,6 +103,9 @@ parse_args args =
     | a.as_str () is "--state-root"  = o.state_root := (value (it.next ()) "--state-root")?
     | a.as_str () is "--runtime-dir" = o.runtime_dir := Some (value (it.next ()) "--runtime-dir")?
     | a.as_str () is "--transcripts" = o.transcripts := Some (value (it.next ()) "--transcripts")?
+    | a.as_str () is "--tty"         = o.tty := true
+    | a.as_str () is "--input"       = o.inputs.push ((input_of (value (it.next ()) "--input")?)?)
+    | a.as_str () is "--info"        = o.info := Some (value (it.next ()) "--info")?
     | a.as_str () is "--systemctl"   = o.tools.systemctl := (value (it.next ()) "--systemctl")?
     | a.as_str () is "--ssh"         = o.tools.ssh := (value (it.next ()) "--ssh")?
     | a.as_str () is "--ssh-keygen"  = o.tools.ssh_keygen := (value (it.next ()) "--ssh-keygen")?
@@ -127,3 +143,12 @@ test "missing slot, branch or verb is a usage error"
   assert! \-> (parse_args $ &strs (&["run", "--slot", "x", "--branch", "a"])).is_err ()
   assert! \-> (parse_args $ &strs (&["run", "--bogus"])).is_err ()
   assert_eq! \-> parse_args $ &strs (&["--help"]) \-> Ok Command::Help
+  assert! \-> (parse_args $ &strs (&["run", "--slot", "1", "--branch", "a", "--input", "noequals"])).is_err ()
+
+test "--tty, --input and --info"
+  parsed = parse_args $ &strs (&["run", "--slot", "1", "--branch", "a", "--tty", "--input", "s.json=/tmp/s.json", "--info", "/tmp/i.json"])
+  | parsed is Ok (Command::Run o) =
+    assert! \-> o.tty
+    assert_eq! \-> o.inputs \-> [("s.json".to_string (), "/tmp/s.json".to_string ())].to_vec ()
+    assert_eq! \-> o.info \-> Some $ "/tmp/i.json".to_string ()
+  | parsed is other               = panic! \-> "unexpected {other | ?}"

@@ -3,16 +3,27 @@
 One microVM per agent session. `vagent run --slot N --branch B`:
 
 1. writes the session's inputs into slot N (an `authorized_keys` with a key pair
-   made for this session alone, and a `session.env`: branch, base, repository,
-   git identity);
+   made for this session alone, a `session.env`: branch, base, repository,
+   git identity and `CLAUDE_CODE_OAUTH_TOKEN`, a random bearer for the host's
+   LLM gateway; the same bearer in `llm.token`, which the gateway reads and the
+   guest never sees; and each `--input NAME=PATH` as `/work/.session/NAME`);
 2. starts the slot's VM (`microvm-agent-N.service`) and waits for the guest's
    readiness over vsock;
 3. attaches your terminal with ssh over the slot's vsock socket (or runs
    `--command CMD`), and with `--export` pushes the branch the guest bundled to
    `agent/<session>` from the host;
-4. however that ended (failure, Ctrl-C, a panic): stops the VM, copies the
+4. however that ended (failure, Ctrl-C, a panic): stops the VM, empties
+   `llm.token` (the gateway refuses the bearer from then on), copies the
    Claude Code transcripts to `~/.local/state/vagent/transcripts/<session>/` and
    deletes the key.
+
+For a program that drives the session (vpilot): `--tty` gives `--command` a
+terminal (so `--command claude` is the real interactive TUI on vagent's stdio),
+and `--info FILE` writes `{"id","slot","state","work","transcripts","branch"}`
+once the slot is ready.
+
+The agent never holds the operator's Anthropic login either: the bearer is good
+only at the slot's gateway and only for this session.
 
 The agent never holds the host's ssh keys, GitHub logins or Nix daemon: it has
 the guest, and the host decides what leaves it.
