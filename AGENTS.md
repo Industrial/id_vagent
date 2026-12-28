@@ -17,10 +17,12 @@ sandboxed VMMs) are declared by the consumer, for now nixos-dotfiles'
 | `src/common.vlt` | The error type |
 | `src/plan.vlt` | The pure core: session ids, validation, paths, every command line |
 | `src/cli.vlt` | Options, defaults and `USAGE` |
-| `src/world.vlt` | The capability (run, read, write, private dirs), live and scripted |
+| `src/world.vlt` | The capability (run, read, write, private dirs, env, clock, output), live and scripted |
 | `src/app.vlt` | The program as one acquire/use/release; `main_code` |
 | `src/lib.rs`, `src/main.rs` | `include!`s of the generated Rust, and the entry point |
-| `build.rs` | Compiles `src/*.vlt` into `OUT_DIR` with `voltaic-driver` |
+| `tests/vlt/binary.vlt` | The binary on `--help` and a usage error (nothing past parsing) |
+| `tests/suite.rs` | `include!`s of the compiled `tests/vlt` |
+| `build.rs` | Compiles `src/*.vlt` into `OUT_DIR` and `tests/vlt/*.vlt` into `OUT_DIR/tests` |
 | `coverage.toml` | `min = N`, the coverage gate's minimum; nothing else is allowed in it |
 | `nix/package.nix` | The package, from `Cargo.lock` alone (no generated Cargo.nix) |
 | `devenv.nix` | The development environment; `flake.nix` never imports it |
@@ -55,7 +57,9 @@ in-memory implementation, not an exception. The value may only rise.
 - `Cargo.lock` is committed and is what Nix builds from. After any dependency
   change, `cargo metadata` (or a build) updates it; never hand-edit it.
 - Behaviour changes need a test in the `.vlt` file they touch. Tests run against
-  the scripted world: nothing in the test suite may start a VM, ssh or systemctl.
+  the scripted world; the live one only in a scratch directory and with harmless
+  commands (`true`, `false`, `echo`). Nothing in the test suite may start a VM,
+  ssh or systemctl.
 - Every external program is an option (`--systemctl`, `--ssh`, `--ssh-keygen`,
   `--ssh-proxy`, `--git`, `--cp`) so a host can pass absolute paths. Keep it so.
 - Keep the binary name `vagent`: hosts, wrappers and docs depend on it.

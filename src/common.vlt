@@ -14,3 +14,8 @@ pub lifted : given <A: Send + 'static> Result A AgentError -> Effect A AgentErro
 lifted r =
   | r is Ok a  = succeed a
   | r is Err e = fail e
+
+test "each error says its reason as it is"
+  assert_eq! \-> (AgentError::Usage $ "u".to_string ()).to_string () \-> "u"
+  assert_eq! \-> (AgentError::Start $ "s".to_string ()).to_string () \-> "s"
+  assert_eq! \-> (AgentError::Session $ "x".to_string ()).to_string () \-> "x"

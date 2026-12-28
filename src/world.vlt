@@ -10,6 +10,10 @@
 --   now_ms       a monotonic clock, for the start-up time
 --   token        a fresh random bearer (32 bytes from the kernel, as hex)
 --   say          one line to stderr
+--   env          an environment variable of this process, if set
+--   epoch        the wall clock, in seconds since 1970 (the session id)
+--   output       a command's standard output, trimmed, if it ran and succeeded
+--                (the operator's git identity)
 --
 -- Every live step is one blocking call inside `suspend`: vagent is one
 -- operator's command, with no fiber beside it to starve.
@@ -36,6 +40,9 @@ pub class World
   now_ms : &Self -> Effect u128 Never HNil
   token : &Self -> Effect String AgentError HNil
   say : &Self -> String -> Effect () Never HNil
+  env : &Self -> String -> Effect (Option String) Never HNil
+  epoch : &Self -> Effect u64 Never HNil
+  output : &Self -> Vec String -> Effect (Option String) Never HNil
 
 pub newtype WorldTool = WorldTool (pub Arc (dyn World + Send + Sync))
 
@@ -61,6 +68,13 @@ ran cmd =
     status = (((Command::new program).args args).status ().map_err (\e -> "running {program}: {e}"))?
     | status.success () = Ok ()
     | _                 = Err "{cmd.join " "} failed ({status})"
+
+-- A command's standard output, trimmed, if it ran and succeeded.
+stdout_of : &[String] -> Option String
+stdout_of cmd =
+  | cmd.split_first () is None                 = None
+  | cmd.split_first () is Some (program, args) =
+    ((((Command::new program).args args).output ().ok ().filter (\out -> out.status.success ())).map (\out -> (String::from_utf8_lossy $ &out.stdout).trim ().to_string ()))
 
 -- Write `path` through a temporary file and a rename, mode 0644: the slot's
 -- user (not in the operators' group) reads it; the slot's 2770 directory keeps
@@ -105,6 +119,12 @@ now_ms (it Live) =
 
 say (it Live) line = suspend $ move \-> said line
 
+env (it Live) name = suspend $ move \-> succeed $ (std::env::var $ &name).ok ()
+
+epoch (it Live) = suspend $ move \-> succeed $ (((std::time::SystemTime::now ()).duration_since std::time::UNIX_EPOCH).map (\d -> d.as_secs ())).unwrap_or 0
+
+output (it Live) cmd = suspend $ move \-> succeed $ stdout_of $ &cmd
+
 -- 32 bytes from /dev/urandom, as 64 hex digits.
 random_hex : Result String String
 random_hex =
@@ -117,12 +137,15 @@ token (it Live) = suspend $ move \-> lifted $ (random_hex ()).map_err (\e -> Ses
 
 -- A scripted host, for tests: a run of a command (or a private directory)
 -- containing a word in `failing` fails, a path containing a word in `absent` is not there, and
--- every call is logged.
+-- every call is logged. `vars` is the environment, the clock reads 100, and a
+-- command's output is the answer whose key is in its command line, else none.
 @derive Clone Default
 pub data Scripted
   pub failing (Vec String)
   pub absent  (Vec String)
   pub log     (Arc (Mutex (Vec String)))
+  pub vars    (Vec (String, String))
+  pub answers (Vec (String, String))
 
 noted : &Arc (Mutex (Vec String)) -> String -> ()
 noted log line =
@@ -171,6 +194,19 @@ say (it Scripted) line =
   noted (&it.log) "say {line}"
   succeed (())
 
+env (it Scripted) name =
+  noted (&it.log) "env {name}"
+  succeed $ (it.vars.iter ().find (\(k, _) -> *k == name)).map (\(_, v) -> v.clone ())
+
+epoch (it Scripted) =
+  noted (&it.log) $ "epoch".to_string ()
+  succeed 100
+
+output (it Scripted) cmd =
+  line = cmd.join " "
+  noted (&it.log) "output {line}"
+  succeed $ (it.answers.iter ().find (\(k, _) -> line.contains (k.as_str ()))).map (\(_, v) -> v.clone ())
+
 test "a file is written whole, 0644, through a rename"
   dir = (std::env::temp_dir ()).join "vagent-write-{std::process::id ()}"
   (fs::create_dir_all $ &dir).expect "scratch"
@@ -188,3 +224,52 @@ test "a bearer is 64 hex digits and differs each time"
   assert_eq! \-> a.len () \-> 64
   assert! \-> a.chars ().all (\c -> c.is_ascii_hexdigit ())
   assert! \-> a != b
+
+@cfg test
+strs : &[&str] -> Vec String
+strs xs = (xs.iter ().map (\x -> x.to_string ())).collect ()
+
+@cfg test
+scratch : &str -> String
+scratch name = ((std::env::temp_dir ()).join "vagent-{name}-{std::process::id ()}").to_string_lossy ().to_string ()
+
+@cfg test
+done : given <A: Send + 'static, E: Send + 'static + std::fmt::Debug> Effect A E HNil -> Result A String
+done eff = (id_effect::testing::run_test eff).into_result ().map_err (\c -> "{c | ?}")
+
+test "a command runs with our stdio, and its failure is a message"
+  assert_eq! \-> ran $ &[] \-> Err ("an empty command".to_string ())
+  assert_eq! \-> ran $ &strs (&["true"]) \-> Ok ()
+  assert! \-> (ran $ &strs (&["false"])).unwrap_err ().starts_with "false failed"
+  assert! \-> (ran $ &strs (&["/nonexistent/vagent-probe"])).unwrap_err ().starts_with "running /nonexistent/vagent-probe"
+
+test "a command's output: trimmed when it succeeds, nothing otherwise"
+  assert_eq! \-> stdout_of $ &[] \-> None
+  assert_eq! \-> stdout_of $ &strs (&["echo", " hi "]) \-> Some ("hi".to_string ())
+  assert_eq! \-> stdout_of $ &strs (&["false"]) \-> None
+  assert_eq! \-> stdout_of $ &strs (&["/nonexistent/vagent-probe"]) \-> None
+
+test "the live host, in a scratch directory"
+  w = live ()
+  dir = scratch "live"
+  key = "{dir}/key"
+  assert! \-> (done $ w.private_dir (key.clone ())).is_ok ()
+  mode = ((fs::metadata $ &key).expect "made").permissions ().mode ()
+  assert_eq! \-> mode % 512 \-> 448
+  f = "{key}/f"
+  assert! \-> (done $ w.write (f.clone ()) ("text".to_string ())).is_ok ()
+  assert_eq! \-> done (w.read (f.clone ())) \-> Ok ("text".to_string ())
+  assert_eq! \-> done (w.exists (f.clone ())) \-> Ok true
+  assert! \-> (done $ w.read ("{key}/missing")).unwrap_err ().contains "reading"
+  assert! \-> (done $ w.write ("{key}/no/such/f") ("x".to_string ())).is_err ()
+  assert! \-> (done $ w.run (strs (&["true"]))).is_ok ()
+  assert! \-> (done $ w.run (strs (&["false"]))).is_err ()
+  assert! \-> (done $ w.remove_dir (dir.clone ())).is_ok ()
+  assert_eq! \-> done (w.exists (f.clone ())) \-> Ok false
+  assert! \-> (done $ w.private_dir ("/proc/vagent-probe".to_string ())).is_err ()
+  assert! \-> (done $ w.now_ms ()).is_ok ()
+  assert! \-> (done $ w.say ("a line from a test".to_string ())).is_ok ()
+  assert_eq! \-> (done $ w.token ()).map (\t -> t.len ()) \-> Ok 64
+  assert! \-> (done $ w.epoch ()).expect "clock" > 1700000000
+  assert_eq! \-> done (w.env ("VAGENT_UNSET_PROBE".to_string ())) \-> Ok None
+  assert_eq! \-> done (w.output (strs (&["echo", "out"]))) \-> Ok (Some $ "out".to_string ())

@@ -15,7 +15,7 @@
 
 import std::sync::Arc
 
-import id_effect::{Effect, HNil, Never, acquire_use_release, effect, fail, succeed, suspend}
+import id_effect::{Effect, HNil, Never, acquire_use_release, effect, fail, succeed}
 
 import crate::cli::{Command, Options, USAGE, parse_args}
 import crate::common::AgentError
@@ -126,24 +126,36 @@ session w s =
     w3 = w.clone ()
     acquire_use_release (prepared w1 s) (move \t -> used w2 t) (move \t _kind -> released w3 t)
 
--- The operator's git identity, from the host repository's config.
-identity_of : &Options -> (String, String)
-identity_of o =
-  got = \key ->
-    ((((std::process::Command::new $ &o.tools.git).args (["-C".to_string (), o.host_repo.clone (), "config".to_string (), "--get".to_string (), key].to_vec ())).output ().ok ().filter (\out -> out.status.success ())).map (\out -> (String::from_utf8_lossy $ &out.stdout).trim ().to_string ())).unwrap_or ("vagent".to_string ())
-  (got $ "user.name".to_string (), got $ "user.email".to_string ())
+-- `git config --get KEY` in the host repository.
+config_command : &Options -> &str -> Vec String
+config_command o key = [o.tools.git.clone (), "-C".to_string (), o.host_repo.clone (), "config".to_string (), "--get".to_string (), key.to_string ()].to_vec ()
 
-epoch_now : u64
-epoch_now = (((std::time::SystemTime::now ()).duration_since std::time::UNIX_EPOCH).map (\d -> d.as_secs ())).unwrap_or 0
+-- The operator's git identity: the host repository's, else vagent's own.
+identity : Option String -> Option String -> (String, String)
+identity name email = (name.unwrap_or ("vagent".to_string ()), email.unwrap_or ("vagent".to_string ()))
 
--- The program for a parsed command line (or the usage error).
-pub program : Result Command String -> Effect () AgentError HNil
-program parsed =
+-- A session for the options: the clock, the operator's environment and git
+-- identity, all read through the World.
+run_in : WorldTool -> Options -> Effect () AgentError HNil
+run_in w o = effect!
+  let epoch = ~w.0.epoch();
+  let runtime = ~w.0.env("XDG_RUNTIME_DIR".to_string());
+  let home = ~w.0.env("HOME".to_string());
+  let name = ~w.0.output(config_command(&o, "user.name"));
+  let email = ~w.0.output(config_command(&o, "user.email"));
+  let s = session_of(o, epoch, runtime, home, identity(name, email));
+  ~session(w.clone(), s)
+
+-- The program for a parsed command line (or the usage error), against a World.
+pub program_in : WorldTool -> Result Command String -> Effect () AgentError HNil
+program_in w parsed =
   | parsed is Err why             = fail $ Usage "{why}\n{USAGE}"
   | parsed is Ok (Command::Help)  = succeed (())
-  | parsed is Ok (Command::Run o) =
-    s = suspend $ move \-> succeed $ session_of ((*o).clone ()) (epoch_now ()) ((std::env::var "XDG_RUNTIME_DIR").ok ()) ((std::env::var "HOME").ok ()) $ identity_of $ &o
-    s.flat_map (move \sess -> session (WorldTool $ Arc::new $ live ()) sess)
+  | parsed is Ok (Command::Run o) = run_in w $ (*o).clone ()
+
+-- The program on the live host.
+pub program : Result Command String -> Effect () AgentError HNil
+program parsed = program_in (WorldTool $ Arc::new $ live ()) parsed
 
 -- On a fiber of the runtime's executor (as nixos-dotfiles' vswitch does):
 -- `run_main` polls its root outside the executor's context.
@@ -180,6 +192,8 @@ scripted failing = Scripted {
   failing = (failing.iter ().map (\f -> f.to_string ())).collect (),
   absent = Vec::new (),
   log = Arc::new $ Mutex::new $ Vec::new (),
+  vars = Vec::new (),
+  answers = Vec::new (),
 }
 
 @cfg test
@@ -297,3 +311,49 @@ test "the session's names come from the options and the environment"
   assert_eq! \-> s.transcripts \-> "/home/u/.local/state/vagent/transcripts"
   assert_eq! \-> s.state \-> "/var/lib/microvm-host/agent-1"
   assert_eq! \-> s.git_name \-> "N"
+
+@cfg test
+answered : Vec (&str, &str) -> Vec (&str, &str) -> Scripted
+answered vars answers = Scripted {
+  vars = (vars.iter ().map (\(k, v) -> (k.to_string (), v.to_string ()))).collect (),
+  answers = (answers.iter ().map (\(k, v) -> (k.to_string (), v.to_string ()))).collect (),
+  ...scripted (Vec::new ())
+}
+
+@cfg test
+run_args : Vec String
+run_args = ((["run", "--slot", "1", "--branch", "b", "--host-repo", "/h/repo"].iter ()).map (\a -> a.to_string ())).collect ()
+
+@cfg test
+programmed : Scripted -> Result Command String -> Result () String
+programmed w parsed = (id_effect::testing::run_test $ program_in (WorldTool $ Arc::new w) parsed).into_result ().map_err (\c -> "{c | ?}")
+
+test "a usage error is the reason and the usage, and touches nothing"
+  w = scripted $ Vec::new ()
+  r = programmed (w.clone ()) $ parse_args $ &["--bogus".to_string ()]
+  | r is Err why =
+    assert! \-> why.contains "unknown argument: --bogus"
+    assert! \-> why.contains "usage: vagent run"
+  | r is Ok _    = panic! \-> "a usage error passed"
+  assert! \-> (log_of $ &w).is_empty ()
+
+test "--help does nothing"
+  w = scripted $ Vec::new ()
+  assert! \-> (programmed (w.clone ()) $ Ok Command::Help).is_ok ()
+  assert! \-> (log_of $ &w).is_empty ()
+
+test "run: the clock, the environment and the git identity name the session"
+  w = answered ([("XDG_RUNTIME_DIR", "/run/user/7"), ("HOME", "/home/u")].to_vec ()) $ [("user.name", "N"), ("user.email", "e@x")].to_vec ()
+  assert! \-> (programmed (w.clone ()) $ parse_args $ &run_args ()).is_ok ()
+  log = log_of $ &w
+  assert! \-> index_of (&log) "epoch" < index_of (&log) "env XDG_RUNTIME_DIR"
+  assert! \-> index_of (&log) "env XDG_RUNTIME_DIR" < index_of (&log) "env HOME"
+  assert! \-> index_of (&log) "env HOME" < index_of (&log) "output git -C /h/repo config --get user.name"
+  assert! \-> index_of (&log) "output git -C /h/repo config --get user.name" < index_of (&log) "output git -C /h/repo config --get user.email"
+  assert! \-> index_of (&log) "output git -C /h/repo config --get user.email" < index_of (&log) "mkdir /run/user/7/vagent/s1-100"
+  assert! \-> index_of (&log) "mkdir /home/u/.local/state/vagent/transcripts" < usize::MAX
+  assert! \-> index_of (&log) "rmdir /run/user/7/vagent/s1-100" < usize::MAX
+
+test "the git identity is vagent's own when the host repository has none"
+  assert_eq! \-> identity None None \-> ("vagent".to_string (), "vagent".to_string ())
+  assert_eq! \-> identity (Some $ "N".to_string ()) (Some $ "e@x".to_string ()) \-> ("N".to_string (), "e@x".to_string ())

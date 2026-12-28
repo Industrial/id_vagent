@@ -9,10 +9,11 @@ repository = "https://github.com/Industrial/id_vagent"
 readme = "README.md"
 keywords = ["microvm", "agent", "sandbox", "vsock", "voltaic"]
 categories = ["command-line-utilities", "virtualization"]
-# The crate is the Rust and Voltaic sources; the Nix and devenv files are for
-# the repository, not for crates.io.
+# The crate is the Rust and Voltaic sources and tests (build.rs compiles
+# tests/vlt); the Nix and devenv files are for the repository, not for crates.io.
 include = [
   "src/**",
+  "tests/**",
   "build.rs",
   "Cargo.toml",
   "Cargo.lock",
