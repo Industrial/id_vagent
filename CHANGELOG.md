@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1
+
+- Teardown now creates the transcripts directory (`create_dir_all`, 0700)
+  before it copies the transcripts out, and reports a failed copy on stderr
+  instead of ignoring it. Before this, a host without
+  `~/.local/state/vagent/transcripts` never got any transcripts (#4).
+
 ## 0.2.0
 
 - Each session gets a fresh random bearer for the host's LLM gateway
