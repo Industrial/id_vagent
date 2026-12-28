@@ -103,9 +103,15 @@ released w s = effect!
   ~w.0.run(stop_command(&s)).catch(move |e| { eprintln!("vagent: stopping {}: {}", unit, e); id_effect::succeed(()) });
   ~w.0.write(token_path(&s), String::new()).catch(|e| { eprintln!("vagent: emptying the gateway bearer: {}", e); id_effect::succeed(()) });
   // A session that never ran claude has no transcripts: nothing to copy, nothing to say.
+  // The directory they go to is made first (0700); a failure is said, and teardown goes on.
   let present = ~w.0.exists(transcripts_source(&s));
   if present {
-    ~w.0.run(copy_transcripts_command(&s)).catch(|_| id_effect::succeed(()));
+    let copier = w.clone();
+    let teller = w.clone();
+    let copy = copy_transcripts_command(&s);
+    ~w.0.private_dir(s.transcripts.clone())
+      .flat_map(move |_| copier.0.run(copy))
+      .catch(move |e| teller.0.say(format!("copying the transcripts: {}", e)));
   }
   ~w.0.remove_dir(s.runtime.clone());
   ()
@@ -234,6 +240,28 @@ test "a session that never ran claude copies no transcripts (nixos-dotfiles#649)
   assert! \-> (ran_in (w.clone ()) $ sample ()).is_ok ()
   log = log_of $ &w
   assert! \-> index_of (&log) "exists /var/lib/microvm-host/agent-2/work/home/.claude/projects" < usize::MAX
+  assert_eq! \-> index_of (&log) "--no-dereference" \-> usize::MAX
+  assert! \-> index_of (&log) "rmdir /run/user/1/vagent/s2-100" < usize::MAX
+
+test "the transcripts directory is made before the copy (#4)"
+  w = scripted $ Vec::new ()
+  assert! \-> (ran_in (w.clone ()) $ sample ()).is_ok ()
+  log = log_of $ &w
+  assert! \-> index_of (&log) "mkdir /h/t" < index_of (&log) "--no-dereference"
+  assert! \-> index_of (&log) "--no-dereference" < usize::MAX
+
+test "a failed transcripts copy is reported, and the key still deleted (#4)"
+  w = scripted $ ["--no-dereference"].to_vec ()
+  assert! \-> (ran_in (w.clone ()) $ sample ()).is_ok ()
+  log = log_of $ &w
+  assert! \-> index_of (&log) "say copying the transcripts" < usize::MAX
+  assert! \-> index_of (&log) "say copying the transcripts" < index_of (&log) "rmdir /run/user/1/vagent/s2-100"
+
+test "a transcripts directory that cannot be made is reported, and nothing copied (#4)"
+  w = scripted $ ["/h/t"].to_vec ()
+  assert! \-> (ran_in (w.clone ()) $ sample ()).is_ok ()
+  log = log_of $ &w
+  assert! \-> index_of (&log) "say copying the transcripts" < usize::MAX
   assert_eq! \-> index_of (&log) "--no-dereference" \-> usize::MAX
   assert! \-> index_of (&log) "rmdir /run/user/1/vagent/s2-100" < usize::MAX
 
