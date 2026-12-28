@@ -14,8 +14,9 @@ One microVM per agent session. `vagent run --slot N --branch B`:
    `agent/<session>` from the host;
 4. however that ended (failure, Ctrl-C, a panic): stops the VM, empties
    `llm.token` (the gateway refuses the bearer from then on), copies the
-   Claude Code transcripts to `~/.local/state/vagent/transcripts/<session>/` and
-   deletes the key.
+   Claude Code transcripts to `~/.local/state/vagent/transcripts/<session>/`
+   (making that directory, 0700, if it is not there; a failed copy is reported)
+   and deletes the key.
 
 For a program that drives the session (vpilot): `--tty` gives `--command` a
 terminal (so `--command claude` is the real interactive TUI on vagent's stdio),

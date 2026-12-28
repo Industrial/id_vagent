@@ -115,8 +115,8 @@ random_hex =
 
 token (it Live) = suspend $ move \-> lifted $ (random_hex ()).map_err (\e -> Session e)
 
--- A scripted host, for tests: a run of a command containing a word in
--- `failing` fails, a path containing a word in `absent` is not there, and
+-- A scripted host, for tests: a run of a command (or a private directory)
+-- containing a word in `failing` fails, a path containing a word in `absent` is not there, and
 -- every call is logged.
 @derive Clone Default
 pub data Scripted
@@ -154,7 +154,8 @@ exists (it Scripted) path =
 
 private_dir (it Scripted) dir =
   noted (&it.log) "mkdir {dir}"
-  succeed (())
+  | it.failing.iter ().any (\w -> dir.contains (w.as_str ())) = fail $ Session $ "scripted failure".to_string ()
+  | _                                                         = succeed (())
 
 remove_dir (it Scripted) dir =
   noted (&it.log) "rmdir {dir}"
