@@ -1,0 +1,19 @@
+-- The binary as an operator runs it: `main`, `main_code`, `run_main` and the
+-- exit code. Only what ends before any slot is touched: --help, and a command
+-- line that is a usage error.
+
+import std::process::Command
+
+const VAGENT : &str = env! \-> "CARGO_BIN_EXE_vagent"
+
+test "--help prints the usage and exits 0"
+  out = ((Command::new VAGENT).arg "--help").output ().expect "vagent runs"
+  assert_eq! \-> out.status.code () \-> Some 0
+  assert! \-> (String::from_utf8_lossy $ &out.stdout).starts_with "usage: vagent run"
+
+test "no command is a usage error: exit 1, the reason and the usage"
+  out = (Command::new VAGENT).output ().expect "vagent runs"
+  assert_eq! \-> out.status.code () \-> Some 1
+  err = String::from_utf8_lossy $ &out.stderr
+  assert! \-> err.contains "no command (run)"
+  assert! \-> err.contains "usage: vagent run"

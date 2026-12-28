@@ -152,3 +152,26 @@ test "--tty, --input and --info"
     assert_eq! \-> o.inputs \-> [("s.json".to_string (), "/tmp/s.json".to_string ())].to_vec ()
     assert_eq! \-> o.info \-> Some $ "/tmp/i.json".to_string ()
   | parsed is other               = panic! \-> "unexpected {other | ?}"
+
+test "-h, every option and every tool"
+  assert_eq! \-> parse_args $ &strs (&["-h"]) \-> Ok Command::Help
+  parsed = parse_args $ &strs (&["run", "--slot", "3", "--branch", "b", "--base", "dev", "--repo", "/r", "--command", "c", "--host-repo", "/h", "--git-name", "N", "--git-email", "e@x", "--state-root", "/s", "--runtime-dir", "/rt", "--transcripts", "/t", "--systemctl", "/x/systemctl", "--ssh-keygen", "/x/kg", "--ssh-proxy", "/x/px", "--git", "/x/git", "--cp", "/x/cp"])
+  | parsed is Ok (Command::Run o) =
+    assert_eq! \-> o.base \-> "dev"
+    assert_eq! \-> o.repo \-> "/r"
+    assert_eq! \-> o.command \-> Some $ "c".to_string ()
+    assert_eq! \-> o.host_repo \-> "/h"
+    assert_eq! \-> o.git_name \-> Some $ "N".to_string ()
+    assert_eq! \-> o.git_email \-> Some $ "e@x".to_string ()
+    assert_eq! \-> o.state_root \-> "/s"
+    assert_eq! \-> o.runtime_dir \-> Some $ "/rt".to_string ()
+    assert_eq! \-> o.transcripts \-> Some $ "/t".to_string ()
+    assert_eq! \-> o.tools.systemctl \-> "/x/systemctl"
+    assert_eq! \-> o.tools.ssh_keygen \-> "/x/kg"
+    assert_eq! \-> o.tools.ssh_proxy \-> "/x/px"
+    assert_eq! \-> o.tools.git \-> "/x/git"
+    assert_eq! \-> o.tools.cp \-> "/x/cp"
+  | parsed is other               = panic! \-> "unexpected {other | ?}"
+
+test "an option at the end without its value is a usage error"
+  assert_eq! \-> parse_args $ &strs (&["run", "--slot"]) \-> Err ("--slot needs a value".to_string ())

@@ -11,11 +11,13 @@ in
     inherit (manifest) version;
     src = lib.fileset.toSource {
       root = ../.;
-      fileset = lib.fileset.unions [../Cargo.toml ../Cargo.lock ../build.rs ../src];
+      fileset = lib.fileset.unions [../Cargo.toml ../Cargo.lock ../build.rs ../src ../tests];
     };
     cargoLock.lockFile = ../Cargo.lock;
     # The tests are the Voltaic `test` blocks: the plan and the program against
-    # a scripted world. Nothing touches systemd, ssh or a VM.
+    # a scripted world, the live host in a scratch directory, and
+    # tests/vlt/binary.vlt runs the binary on --help and a usage error.
+    # Nothing touches systemd, ssh or a VM.
     doCheck = true;
     meta = {
       inherit (manifest) description;
