@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.2
+
+### Fixes and other changes
+
+- chore(deps): bump 3 dependencies to their latest releases (#10) (9ca4422)
+- test: cover the live host, the program and the binary; raise the coverage gate to 95 (#8) (dcca551)
+- ci: gate .vlt line coverage with id_vcov at the 75% baseline (#7) (c6e204a)
+
 ## 0.2.1
 
 - Teardown now creates the transcripts directory (`create_dir_all`, 0700)
