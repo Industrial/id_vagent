@@ -26,8 +26,8 @@ build = "build.rs"
 
 [dependencies]
 # One id_effect version per build (types do not unify across versions): pinned exactly.
-id_effect = "=0.13.0"
-id_effect_cli = "=0.13.0"
+id_effect = "=0.15.0"
+id_effect_cli = "=0.15.0"
 
 # Voltaic as a library: build.rs compiles src/*.vlt to Rust. The published
 # crates ship their generated Rust, so no voltaic binary or bootstrap is needed.
