@@ -1,6 +1,6 @@
 [package]
 name = "id_vagent"
-version = "0.2.5"
+version = "0.2.6"
 edition = "2024"
 authors = ["Industrial"]
 description = "One microVM per agent session: start a slot, attach over ssh/vsock, export the branch, tear down; written in Voltaic on id_effect"
